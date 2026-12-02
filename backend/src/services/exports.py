@@ -6,7 +6,7 @@ from src.domain import handoff
 from src.domain.contract import RESOURCE
 from src.enums import Verdict
 from src.errors import Problem
-from src.models import reviews, runs
+from src.models import catalogs, reviews, runs
 
 
 def publication(run_id):
@@ -22,6 +22,7 @@ def publication(run_id):
         "resource": RESOURCE,
         "dataset_id": run["dataset_id"],
         "dataset_sha256": run["report"]["dataset_sha256"],
+        "catalog_version": run["report"].get("catalog_version"),
         "handoff": run["report"]["handoff"],
         "artifact": run["report"]["artifact"],
         "review": review,
@@ -45,11 +46,24 @@ def render_csv(release):
 
 def allocation(run_id, capacity):
     released = publication(run_id)
-    plan = handoff.plan(released["artifact"]["records"], capacity)
+    version = released.get("catalog_version")
+    with pool.connection() as conn:
+        catalog = tuple(catalogs.get_version(conn, version)["slots"]) \
+            if version is not None else tuple(released["handoff"].get("catalog", ()))
+        scoped = catalogs.deactivations(conn, version=version) if version is not None else []
+        inactive = {}
+        for row in scoped:
+            if row["tag"] is not None:
+                inactive.setdefault(row["station"], set()).add(row["tag"])
+    plan = handoff.plan(
+        released["artifact"]["records"], capacity,
+        inactive_by_station=inactive, catalog=list(catalog),
+    )
     return {
         **plan,
         "capacity": capacity,
         "release_id": released["release_id"],
         "dataset_sha256": released["dataset_sha256"],
         "action": released["handoff"]["action"],
+        "catalog_version": version,
     }

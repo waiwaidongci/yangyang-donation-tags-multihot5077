@@ -51,6 +51,29 @@ curl --fail http://127.0.0.1:18300/api/auth/login \
 
 每个名额代表拣一件衣物并装入一个领用包。匹配同时检查尺码、全部必需属性和库存唯一性。请求依优先级、可选库存数、等待天数处理。新单没有空闲库存时搜寻增广路径，允许给已排定的请求换一件同样符合的衣物，以保留已承诺请求并尽量多配。计划给出取货点、交接点、没有候选库存的单、缺标签定义的单和未分配单。
 
+## 词表版本、纸签停用与重算
+
+词表是顺序固定、最多 64 个词位的目录，各站按自己持有的版本读位图。`backend/src/domain/versions.py` 承载全部纯规则：
+
+1. 各站拿到位图后按固定词位读，目录上限 64 位，超过 64 位返回 `catalog_over_capacity`，先暂缓并归并纸签，不静默读断。
+2. 新一批词表只从达到 `min_stock_support` 库存支持门槛的纸签中选词。
+3. 发放前按站点核算 `catalog_tag_coverage`，每个站点都必须 ≥ 0.95；不达标时审核员无法发放，分析员的提案会带 `eligible=false` 和逐站覆盖率。
+4. 在仍持有旧批的站点全部确认整批停用前，旧批占用的词位冻结，新批不能改这些词位的含义，新词只能追加或填入已释放的位置；在满足冻结与容量的方案中保留旧词位指派最多的一套。
+5. 停用记录分两级：`tag` 为空表示整批停用，所有持有站都确认后才释放词位；带 `tag` 表示只停用该站该批的一个标签，掩码仅影响注明站点，词位不释放、含义不改。
+6. 晚到的停用记录只对注明的 `station` 和 `version` 生效，其他站点和批次照旧。
+7. 并发审核按已生效词位重新选词；容量排不下的请求进 `deferred_until_capacity_ids` 暂缓，收到停用确认后可调用重算接口按当前掩码重排。
+8. 旧批始终用发放时的词表回读；运行可通过 `catalog_version` 固定词表，发布清单回带该版本，重算据此选掩码。
+
+| 接口 | 角色 | 作用 |
+|---|---|---|
+| `POST /api/catalogs/proposals` | analyst | 基于数据集和支持门槛给出下一版词表、冻结词位与逐站覆盖率，不落库 |
+| `POST /api/catalogs/versions` | reviewer | 校验 95% 门槛后发放新版本，并登记各站持有 |
+| `POST /api/catalogs/deactivations` | reviewer | 登记按站点/批次（可带单个标签）的停用确认 |
+| `GET /api/catalogs` | 任意登录用户 | 查看全部版本、站点持有和停用记录 |
+| `POST /api/catalogs/runs/{id}/replan?capacity=N` | reviewer | 对已发布运行按当前停用掩码重算取货表 |
+
+提交运行时可选 `"catalog_version": 1` 固定到某个已发放词表；不传则按本批库存重新拟合词表（原行为）。停用标签只在库存侧按站点移除该供给，请求仍保留该必需特征，因此受影响的请求会进入无候选库存列表而不是被错误满足。
+
 样本为 120 件库存和 60 张领用单。检查签片乱序或重复不会改变位图、临时需求不会被当作无要求、一件衣物最多出现一次，以及零名额的待办和缺货状态。
 
 ## 观测与算法
@@ -70,10 +93,11 @@ curl --fail http://127.0.0.1:18300/api/auth/login \
 
 ## 源码
 
-- `backend/src/domain/` 定义观测、算法、复核门槛和样本。
-- `backend/src/routes/`、`schemas/`、`services/`、`models/` 分别处理 HTTP、数据结构、业务和查询。
+- `backend/src/domain/` 定义观测、算法、复核门槛和样本；`versions.py` 负责词表版本、冻结词位、按站覆盖率和停用作用域，`handoff.py` 负责容量暂缓与停用重排。
+- `backend/src/routes/`、`schemas/`、`services/`、`models/` 分别处理 HTTP、数据结构、业务和查询；词表相关接口集中在 `catalogs` 模块。
 - `backend/src/worker.py` 执行后台任务。PostgreSQL 保存队列和领取租约，Redis 加速唤醒并执行请求配额。
-- `backend/migrations/` 保存数据库约束。角色、作业状态及审核枚举同时见 `backend/src/enums.py`。
+- `backend/migrations/` 保存数据库约束。`002_catalog_versions.sql` 增加词表版本、站点持有和停用记录三张表。角色、作业状态及审核枚举同时见 `backend/src/enums.py`。
+- `backend/tests/` 是不依赖数据库的纯领域规则测试，覆盖固定词位、冻结/释放、按站覆盖率、停用作用域和容量重算；在 `backend/` 执行 `python3 -m pytest`。
 
 本地开发使用 Python 3.11.2，容器构建时验证补丁版本。安装 `backend/requirements.txt` 并设置 `DATABASE_URL`、`REDIS_URL`、`JWT_SECRET` 后，在 `backend/` 执行 `uvicorn src.app:app` 及 `python -m src.worker`。也可以直接通过 Compose 验证完整工作流。
 

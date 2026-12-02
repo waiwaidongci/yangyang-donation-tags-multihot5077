@@ -14,16 +14,21 @@ def _tags(raw):
     return frozenset(parts)
 
 
-def evaluate(rows, params):
+def evaluate(rows, params, catalog=None):
     if {row["kind"] for row in rows} != {"item", "request"}:
         raise ValueError("Include at least one inventory item and one request card.")
     labels = [_tags(row["tags"]) for row in rows]
     offer_counts = Counter(tag for row, tags in zip(rows, labels) if row["kind"] == "item" for tag in tags)
-    catalog = sorted(tag for tag, count in offer_counts.items() if count >= params.min_stock_support)
+    if catalog is None:
+        catalog = sorted(tag for tag, count in offer_counts.items() if count >= params.min_stock_support)
+    else:
+        catalog = list(catalog)
     if not catalog:
         raise ValueError("No stock tags meet the required inventory support.")
     if len(catalog) > 64:
         raise ValueError("A pack-list catalog supports up to 64 stock tags; reconcile the stock labels.")
+    if len(set(catalog)) != len(catalog):
+        raise ValueError("The label catalog must contain unique tag slots.")
     known = set(catalog)
     encoder = MultiLabelBinarizer(classes=catalog)
     vectors = encoder.fit_transform([tags & known for tags in labels])

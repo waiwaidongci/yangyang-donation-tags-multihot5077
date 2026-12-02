@@ -4,7 +4,7 @@ import logging
 from src.database import pool
 from src.domain import algorithm, decision
 from src.domain.contract import Parameters
-from src.models import audit, datasets, runs
+from src.models import audit, catalogs, datasets, runs
 
 
 logger = logging.getLogger(__name__)
@@ -16,16 +16,23 @@ def process_one():
         if job is None:
             return False
         dataset = datasets.retrieve(conn, job["dataset_id"])
+        pinned = None
+        if job["catalog_version"] is not None:
+            pinned = catalogs.get_version(conn, job["catalog_version"])
     report = None
     failure = None
     try:
         parameters = Parameters.model_validate(job["parameters"])
-        result = algorithm.evaluate(dataset["rows"], parameters)
+        if job["catalog_version"] is not None and pinned is None:
+            raise ValueError("The pinned catalog version was not found.")
+        catalog = list(pinned["slots"]) if pinned is not None else None
+        result = algorithm.evaluate(dataset["rows"], parameters, catalog=catalog)
         records = result["records"]
         if not records or any(set(record) != set(records[0]) for record in records):
             raise ValueError("Calculation returned inconsistent output rows.")
         report = {
             "dataset_sha256": dataset["checksum"],
+            "catalog_version": pinned["version"] if pinned is not None else None,
             "observations": dataset["row_count"],
             "metrics": result["metrics"],
             "diagnostics": result["diagnostics"],

@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from src.domain.contract import Parameters
 from src.enums import RunState
@@ -12,6 +12,7 @@ class RunInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     dataset_id: UUID
     parameters: Parameters = Parameters()
+    catalog_version: int | None = Field(default=None, ge=1, le=1_000_000)
 
 
 class RunItem(BaseModel):
@@ -19,6 +20,7 @@ class RunItem(BaseModel):
     dataset_id: UUID
     state: RunState
     parameters: Parameters
+    catalog_version: int | None
     attempts: int
     created_at: datetime
     finished_at: datetime | None
